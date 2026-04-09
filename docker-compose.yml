@@ -1,0 +1,89 @@
+version: '3.8'
+
+services:
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: kafka
+    network_mode: host
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # Note: with bridge mode, we use localhost or host IP for advertised listeners if needed
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+  # 2. INFLUXDB Lưu trữ cuối cục
+  influxdb:
+    image: influxdb:2.7
+    container_name: influxdb
+    network_mode: host
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=admin12345
+      - DOCKER_INFLUXDB_INIT_ORG=lab
+      - DOCKER_INFLUXDB_INIT_BUCKET=telemetry
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=my-super-secret-auth-token
+
+  # 3. LUỒNG 1: MOCK ROUTER (UDP) -> TELEGRAF -> KAFKA
+  mock-router-udp:
+    image: python:3.9-slim
+    container_name: mock-router-udp
+    network_mode: host
+    entrypoint: ["python", "-c"]
+    command: 
+      - |
+        import time, json, socket, random
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        while True:
+            try:
+                data = {'hostname': 'router-udp-01', 'metric': 'cpu_usage', 'value': random.uniform(20.0, 80.0), 'vendor': 'cisco'}
+                s.sendto(json.dumps(data).encode(), ('localhost', 57500))
+            except Exception: pass
+            time.sleep(5)
+
+  telegraf:
+    image: telegraf:1.28
+    container_name: telegraf
+    network_mode: host
+    volumes:
+      - ./telegraf.conf:/etc/telegraf/telegraf.conf:ro
+    depends_on:
+      - kafka
+
+  # 4. LUỒNG 2: MOCK ROUTER (gNMI) -> gNMIc -> KAFKA
+  mock-gnmi-server:
+    build: ./mock-gnmi-server
+    container_name: mock-gnmi-server
+    network_mode: host
+
+  gnmic:
+    image: ghcr.io/openconfig/gnmic:latest
+    container_name: gnmic
+    network_mode: host
+    command: --config /app/gnmic-config.yaml subscribe
+    volumes:
+      - ./gnmic-config.yaml:/app/gnmic-config.yaml:ro
+    depends_on:
+      - mock-gnmi-server
+      - kafka
+
+  # 5. BACKEND: Xử lý dữ liệu và cung cấp API
+  app-backend:
+    build: ./backend
+    container_name: app-backend
+    network_mode: host
+    environment:
+      # Use localhost because we are in bridge mode and ports are mapped to host
+      - KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+      - INFLUXDB_URL=http://localhost:8086
+      - INFLUXDB_TOKEN=my-super-secret-auth-token
+    depends_on:
+      - kafka
+      - influxdb

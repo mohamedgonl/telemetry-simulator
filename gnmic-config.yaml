@@ -1,0 +1,18 @@
+targets:
+  mock-router:
+    address: localhost:9339
+    insecure: true
+
+subscriptions:
+  sub1:
+    paths:
+      - /interfaces/interface/state/counters
+    stream-mode: sample
+    sample-interval: 5s
+
+outputs:
+  out-kafka:
+    type: kafka
+    address: localhost:9092
+    topic: telemetry-gnmic
+    format: json
